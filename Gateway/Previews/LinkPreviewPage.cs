@@ -29,6 +29,11 @@ public static partial class LinkPreviewPage
     private const int Container = 17;
     private const int LinkButton = 5;
 
+    /// <summary>
+    /// Clock of the dates where the reader's own is unknown.
+    /// </summary>
+    private static readonly TimeZoneInfo SiteTime = TimeZoneInfo.FindSystemTimeZoneById("Europe/Paris");
+
     // Accents stay as they are, since escapes count in the size. < > & and quotes are always escaped.
     private static readonly JsonSerializerOptions LayoutOptions = new() { Encoder = JavaScriptEncoder.Create(UnicodeRanges.All) };
 
@@ -37,10 +42,10 @@ public static partial class LinkPreviewPage
     public static string Render(LinkPreview preview)
     {
         var card = preview.Card;
-        var title = card is null ? preview.GameTitle ?? SiteName : card.Title + card.Suffix;
+        var title = card is null ? preview.GameTitle ?? SiteName : TitleOf(card, preview.Language) + card.Suffix;
         // The kind of page has no tag of its own: "Gamers Community · Player sheet · Chess Arena".
         var site = card is null ? SiteName : string.Join(" · ", new[] { SiteName, In(card.Kind, preview.Language), preview.GameTitle }.OfType<string>());
-        var details = Details(preview);
+        var picture = card?.ImageUrl ?? preview.GameLogo;
 
         var html = new StringBuilder("<!DOCTYPE html>\n")
             .Append(CultureInfo.InvariantCulture, $"<html lang=\"{Encode(preview.Language)}\">\n<head>\n<meta charset=\"utf-8\">\n")
@@ -48,14 +53,14 @@ public static partial class LinkPreviewPage
         Meta(html, "property", "og:type", "website");
         Meta(html, "property", "og:site_name", site);
         Meta(html, "property", "og:title", title);
-        Meta(html, "property", "og:description", string.Join('\n', details));
+        Meta(html, "property", "og:description", string.Join('\n', Details(preview, date => Written(date, preview.Language))));
         Meta(html, "property", "og:url", preview.Url);
-        Meta(html, "property", "og:image", card?.ImageUrl);
+        Meta(html, "property", "og:image", picture);
         // A small picture beside the text: the avatars are too small for a banner.
         Meta(html, "name", "twitter:card", "summary");
         Meta(html, "name", "theme-color", AccentOf(card));
 
-        if (card is not null && Layout(preview, card, details) is { } layout)
+        if (card is not null && Layout(preview, card, picture) is { } layout)
             html.Append(CultureInfo.InvariantCulture, $"<script id=\"discord:component-embed\" type=\"application/json\">{layout}</script>\n");
 
         return html
@@ -64,31 +69,38 @@ public static partial class LinkPreviewPage
     }
 
     /// <summary>
-    /// Line and facts under the title.
+    /// Date, line, then counts and facts, under the title.
     /// </summary>
-    private static string[] Details(LinkPreview preview)
+    private static string[] Details(LinkPreview preview, Func<DateTime, string> writeDate, Func<string, string>? escape = null)
     {
         if (preview.Card is not { } card)
             return [];
 
-        var facts = string.Join(" · ", card.Facts.Select(fact => In(fact, preview.Language)).Where(fact => fact.Length > 0));
-        return [.. new[] { In(card.Line, preview.Language), facts }.Where(line => line.Length > 0)];
+        var language = preview.Language;
+        var facts = (card.Counts ?? []).Select(count => $"{In(count.Label, language)} {count.Text}")
+            .Concat(card.Facts.Select(fact => In(fact, language)))
+            .Where(fact => fact.Length > 0);
+        var texts = new[] { In(card.Line, language), string.Join(" · ", facts) }
+            .Where(line => line.Length > 0)
+            .Select(line => escape is null ? line : escape(line));
+        return card.Date is { } date ? [writeDate(date.At), .. texts] : [.. texts];
     }
 
-    private static string? Layout(LinkPreview preview, GameLinkCard card, string[] details)
+    private static string? Layout(LinkPreview preview, GameLinkCard card, string? picture)
     {
         var kicker = string.Join(" · ", new[] { In(card.Kind, preview.Language), preview.GameTitle }.OfType<string>().Select(EscapeMarkdown));
         var lines = new List<string>
         {
             $"-# {kicker}",
-            $"### [{EscapeMarkdown(card.Title)}]({preview.Url}){(card.Suffix is null ? "" : $" {EscapeMarkdown(card.Suffix)}")}",
+            $"### [{EscapeMarkdown(TitleOf(card, preview.Language))}]({preview.Url}){(card.Suffix is null ? "" : $" {EscapeMarkdown(card.Suffix)}")}",
         };
-        lines.AddRange(details.Select(EscapeMarkdown));
+        // Discord writes the date in the time and the language of each reader.
+        lines.AddRange(Details(preview, date => $"<t:{new DateTimeOffset(date).ToUnixTimeSeconds()}:F>", EscapeMarkdown));
 
         object text = new { type = TextDisplay, content = string.Join('\n', lines) };
-        object body = card.ImageUrl is null
+        object body = picture is null
             ? text
-            : new { type = Section, components = new[] { text }, accessory = new { type = Thumbnail, media = new { url = card.ImageUrl } } };
+            : new { type = Section, components = new[] { text }, accessory = new { type = Thumbnail, media = new { url = picture } } };
         var open = new
         {
             type = ActionRow,
@@ -101,6 +113,19 @@ public static partial class LinkPreviewPage
 
         var json = JsonSerializer.Serialize(new { component = container }, LayoutOptions);
         return Encoding.UTF8.GetByteCount(json) <= MaxLayoutBytes ? json : null;
+    }
+
+    private static string TitleOf(GameLinkCard card, string language) =>
+        In(card.LocalizedTitle, language) is { Length: > 0 } title ? title : card.Title;
+
+    /// <summary>
+    /// e.g. "mardi 5 janvier 2027 21:00 (heure de Paris)".
+    /// </summary>
+    private static string Written(DateTime utc, string language)
+    {
+        var culture = CultureInfo.GetCultureInfo(language);
+        var local = TimeZoneInfo.ConvertTimeFromUtc(utc, SiteTime);
+        return $"{local.ToString("D", culture)} {local.ToString("t", culture)} ({(language == "fr" ? "heure de Paris" : "Paris time")})";
     }
 
     private static string In(IReadOnlyDictionary<string, string>? text, string language) =>
