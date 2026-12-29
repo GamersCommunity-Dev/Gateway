@@ -119,6 +119,7 @@ public class Program
 
             app.MapAuthEndpoints();
             app.MapGatewayEndpoints();
+            app.MapLinkPreviews();
             app.MapHub<MessengerHub>("/hubs/messenger");
             app.MapHub<LfgHub>("/hubs/lfg");
 
