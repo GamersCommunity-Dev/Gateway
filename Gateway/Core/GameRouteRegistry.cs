@@ -23,6 +23,9 @@ public sealed class GameRouteRegistry(IOptions<GatewayRoutingSettings> options, 
     private ImmutableDictionary<string, MicroserviceRoute> _announced =
         ImmutableDictionary.Create<string, MicroserviceRoute>(StringComparer.OrdinalIgnoreCase);
 
+    private ImmutableDictionary<string, GameManifest> _manifests =
+        ImmutableDictionary.Create<string, GameManifest>(StringComparer.OrdinalIgnoreCase);
+
     private ImmutableHashSet<string> _enabled = ImmutableHashSet.Create<string>(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>
@@ -39,6 +42,12 @@ public sealed class GameRouteRegistry(IOptions<GatewayRoutingSettings> options, 
 
     public MicroserviceRoute? Find(string id) =>
         _enabled.Contains(id) ? _announced.GetValueOrDefault(id) : null;
+
+    /// <summary>
+    /// Enabled game whose pages live under <paramref name="slug"/> on the site.
+    /// </summary>
+    public GameManifest? FindBySlug(string slug) =>
+        _manifests.Values.FirstOrDefault(game => game.Slug == slug && _enabled.Contains(game.Id));
 
     /// <summary>
     /// Stores the routes of a game, unless its manifest breaks a rule or takes the id of a configured microservice.
@@ -60,6 +69,7 @@ public sealed class GameRouteRegistry(IOptions<GatewayRoutingSettings> options, 
             Resources = [.. game.Resources.Select(ToRoute)],
         };
         ImmutableInterlocked.AddOrUpdate(ref _announced, game.Id, route, (_, _) => route);
+        ImmutableInterlocked.AddOrUpdate(ref _manifests, game.Id, game, (_, _) => game);
     }
 
     /// <summary>
