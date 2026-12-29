@@ -1,6 +1,5 @@
 using System.Text.RegularExpressions;
 using GamersCommunity.Core.Exceptions;
-using GamersCommunity.Core.Games;
 using GamersCommunity.Core.LinkCards;
 using GamersCommunity.Core.Rabbit;
 using GamersCommunity.Core.Serialization;
@@ -22,6 +21,8 @@ public static partial class LinkPreviewEndpoints
     /// Language of a link that names none: a robot does not tell which one its reader speaks.
     /// </summary>
     private const string DefaultLanguage = "fr";
+
+    private const string PlatformId = "platform";
 
     /// <summary>
     /// Discord gives up after 10 seconds, pictures included.
@@ -47,16 +48,22 @@ public static partial class LinkPreviewEndpoints
                 page = page[locale.Length..];
             }
 
-            var game = games.FindBySlug(page.Split('/').ElementAtOrDefault(1) ?? "");
-            var card = game is null
+            // The pages that belong to no game are those of the site, described by the Platform.
+            var segments = page.Split('/', StringSplitOptions.RemoveEmptyEntries);
+            var game = games.FindBySlug(segments.FirstOrDefault() ?? "");
+            var card = segments.Length < 2
                 ? null
-                : await FindCardAsync(game, page[(game.Slug.Length + 1)..], router, rpc, logger, http.RequestAborted);
+                : await FindCardAsync(
+                    game?.Id ?? PlatformId,
+                    game is null ? page : page[(game.Slug.Length + 1)..],
+                    router, rpc, logger, http.RequestAborted);
+            var logo = game is null ? null : $"{game.Front.Url.TrimEnd('/')}/{game.Front.Logo.TrimStart('/')}";
 
             // The site is the first origin allowed to call the Gateway. The path is encoded again: it came from a stranger.
             var site = settings.Value.AllowedOrigins.FirstOrDefault()?.TrimEnd('/') ?? "";
             http.Response.Headers["X-Robots-Tag"] = "noindex";
             return Results.Content(
-                LinkPreviewPage.Render(new LinkPreview(site + new PathString("/" + path).ToUriComponent(), language, game?.Title, card)),
+                LinkPreviewPage.Render(new LinkPreview(site + new PathString("/" + path).ToUriComponent(), language, game?.Title, logo, card)),
                 "text/html; charset=utf-8");
         }).AllowAnonymous();
 
@@ -64,18 +71,18 @@ public static partial class LinkPreviewEndpoints
     }
 
     /// <summary>
-    /// Asks the game as a visitor, whoever calls: the preview is shown to everybody. A page that is gone, reserved or
-    /// slow to answer gives null, and the preview only names the game.
+    /// Asks the microservice as a visitor, whoever calls: the preview is shown to everybody. A page that is gone, reserved or
+    /// slow to answer gives null, and the preview only names the game or the site.
     /// </summary>
     private static async Task<GameLinkCard?> FindCardAsync(
-        GameManifest game, string path, IGatewayRouter router, IRabbitRpcClient rpc, Serilog.ILogger logger, CancellationToken ct)
+        string microservice, string path, IGatewayRouter router, IRabbitRpcClient rpc, Serilog.ILogger logger, CancellationToken ct)
     {
-        if (!router.IsPublic(game.Id, GameLinkCardsService.ResourceName, GameLinkCardsService.GetAction))
+        if (!router.IsPublic(microservice, GameLinkCardsService.ResourceName, GameLinkCardsService.GetAction))
             return null;
 
         var message = new BusMessage
         {
-            Type = router.ResolveType(game.Id, GameLinkCardsService.ResourceName),
+            Type = router.ResolveType(microservice, GameLinkCardsService.ResourceName),
             Resource = GameLinkCardsService.ResourceName,
             Action = GameLinkCardsService.GetAction,
             Data = JsonSafe.Serialize(new GameLinkCardRequest { Path = path.TrimEnd('/') }),
@@ -85,7 +92,7 @@ public static partial class LinkPreviewEndpoints
         timeout.CancelAfter(CardTimeout);
         try
         {
-            var card = JsonSafe.Deserialize<GameLinkCard>(await rpc.CallAsync(game.Queue, JsonSafe.Serialize(message), timeout.Token));
+            var card = JsonSafe.Deserialize<GameLinkCard>(await rpc.CallAsync(router.ResolveQueue(microservice)!, JsonSafe.Serialize(message), timeout.Token));
             return string.IsNullOrWhiteSpace(card?.Title) ? null : card;
         }
         catch (AppException ex) when (ex.IsRefusal)
@@ -94,7 +101,7 @@ public static partial class LinkPreviewEndpoints
         }
         catch (Exception ex) when (!ct.IsCancellationRequested)
         {
-            logger.Warning(ex, "No link card from game '{Game}' for {Path}", game.Slug, path);
+            logger.Warning(ex, "No link card from '{Microservice}' for {Path}", microservice, path);
             return null;
         }
     }

@@ -70,6 +70,35 @@ public sealed partial class LinkPreviewTests : IDisposable
     }
 
     [Fact]
+    public async Task Tells_when_an_event_takes_place_and_who_signed_up()
+    {
+        _factory.Rpc.Reply = _ => """
+            {"kind":{"en":"Duel"},"title":"Duel","localizedTitle":{"en":"Open duel","fr":"Duel ouvert"},"date":{"at":"2027-01-05T20:00:00Z"},"counts":[{"icon":"rook","label":{"en":"Rooks","fr":"Tours"},"text":"1 / 2"}],"facts":[{"en":"Blitz"}]}
+            """;
+
+        var html = await ReadAsync(Page);
+
+        Assert.Contains("""content="Duel ouvert">""", html, StringComparison.Ordinal);
+        Assert.Contains("mardi 5 janvier 2027 21:00 (heure de Paris)&#xA;Tours 1 / 2 · Blitz", html, StringComparison.Ordinal);
+        Assert.Contains("""<meta property="og:image" content="https://chess.example/logo.png">""", html, StringComparison.Ordinal);
+        using var layout = JsonDocument.Parse(Layout().Match(html).Groups[1].Value);
+        Assert.EndsWith(
+            "\n<t:1799179200:F>\nTours 1 \\/ 2 · Blitz",
+            layout.RootElement.GetProperty("component").GetProperty("components")[0].GetProperty("components")[0].GetProperty("content").GetString(),
+            StringComparison.Ordinal);
+        Assert.Contains("Tuesday, January 5, 2027", await ReadAsync("/en-US" + Page), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Asks_the_platform_about_the_pages_of_the_site()
+    {
+        Assert.Contains("""<meta property="og:site_name" content="Gamers Community · Fiche joueur">""", await ReadAsync("/fr-FR/users/42"), StringComparison.Ordinal);
+
+        Assert.Equal("platform_queue", _factory.Rpc.SingleCall.Queue);
+        Assert.Equal("""{"path":"/users/42"}""", _factory.Rpc.SingleCall.Message.Data);
+    }
+
+    [Fact]
     public async Task What_a_player_wrote_stays_plain_text()
     {
         _factory.Rpc.Reply = _ => """{"title":"</script><b>[x](https://evil) @everyone","accent":"red\"><script>"}""";
@@ -81,7 +110,7 @@ public sealed partial class LinkPreviewTests : IDisposable
         using var layout = JsonDocument.Parse(Layout().Match(html).Groups[1].Value);
         Assert.Contains(
             @"\[x\]\(https\:\/\/evil\) \@everyone",
-            layout.RootElement.GetProperty("component").GetProperty("components")[0].GetProperty("content").GetString(),
+            layout.RootElement.GetProperty("component").GetProperty("components")[0].GetProperty("components")[0].GetProperty("content").GetString(),
             StringComparison.Ordinal);
     }
 
@@ -101,8 +130,7 @@ public sealed partial class LinkPreviewTests : IDisposable
     [Theory]
     [InlineData("/")]
     [InlineData("/fr-FR")]
-    [InlineData("/users/42")]
-    [InlineData("/unknown-game/players/1")]
+    [InlineData("/events")]
     public async Task Names_the_site_on_every_other_page(string path)
     {
         Assert.Contains("""<meta property="og:title" content="Gamers Community">""", await ReadAsync(path), StringComparison.Ordinal);
